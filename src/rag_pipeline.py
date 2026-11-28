@@ -35,11 +35,46 @@ class RAGPipeline:
         self.chunker = RecursiveTextChunker(chunk_size=chunk_size, chunk_overlap=chunk_overlap)
         self.embedder: BaseEmbeddingModel = get_embedder(embedding_model or config.EMBEDDING_MODEL_NAME)
         self.vector_store = FAISSVectorStore(index_dir=self.index_dir)
-        self.llm_client: BaseLlamaClient = get_llama_client(provider=llm_provider)
+        self._llm_provider = llm_provider
+        self._llm_model: Optional[str] = None  # tracks model override from UI
+
+        # Lazy LLM client — resolved fresh on each query to pick up runtime secrets
+        self._llm_client_cache: Optional[BaseLlamaClient] = None
 
         # Attempt to load existing index
         if (self.index_dir / FAISSVectorStore.INDEX_FILENAME).exists():
             self.vector_store.load(self.index_dir)
+
+    @property
+    def llm_client(self) -> BaseLlamaClient:
+        """
+        Lazily resolves the LLM client on every access so that runtime secrets
+        (e.g. GROQ_API_KEY added after app start) are always picked up.
+        Re-creates the client only when the provider/model changes or the
+        current client is a no-key fallback.
+        """
+        from src.llm import LocalDirectSynthesisClient, get_secret
+        is_fallback = isinstance(self._llm_client_cache, LocalDirectSynthesisClient)
+        key_now_available = bool(get_secret("GROQ_API_KEY", ""))
+
+        if self._llm_client_cache is None or (is_fallback and key_now_available):
+            self._llm_client_cache = get_llama_client(
+                provider=self._llm_provider,
+                model=self._llm_model
+            )
+        return self._llm_client_cache
+
+    @llm_client.setter
+    def llm_client(self, client: BaseLlamaClient):
+        self._llm_client_cache = client
+
+    def set_model(self, model_name: str):
+        """Update the model and force client re-creation next access."""
+        self._llm_model = model_name
+        if hasattr(self._llm_client_cache, "model"):
+            self._llm_client_cache.model = model_name
+        else:
+            self._llm_client_cache = None  # force refresh
 
     def ingest_file(self, file_path: str | Path, auto_save: bool = True) -> Dict[str, Any]:
         """Validates security and ingests a single file into FAISS."""

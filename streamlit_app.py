@@ -165,9 +165,8 @@ with st.sidebar:
     top_k = st.slider("Top-K Retrieved Chunks", min_value=1, max_value=8, value=4,
                       help="Number of document chunks retrieved from FAISS.")
 
-    # Apply model dynamically
-    if hasattr(pipeline.llm_client, "model"):
-        pipeline.llm_client.model = model_choice
+    # Apply model dynamically via pipeline helper
+    pipeline.set_model(model_choice)
 
     st.markdown("---")
     # API key status indicator
