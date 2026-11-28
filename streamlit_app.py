@@ -4,16 +4,17 @@ import streamlit as st
 
 from src import config
 from src.rag_pipeline import RAGPipeline
+from src.llm import get_secret
 
 # Page Configuration
 st.set_page_config(
-    page_title="FAISS + Llama RAG Studio",
+    page_title="Multi-Doc RAG Studio",
     page_icon="🚀",
     layout="wide",
     initial_sidebar_state="expanded"
 )
 
-# Custom CSS for modern styling & telemetry badges
+# Custom CSS
 st.markdown("""
 <style>
     .main-title {
@@ -38,11 +39,30 @@ st.markdown("""
         margin-right: 6px;
     }
     .badge-latency { background: rgba(59, 130, 246, 0.2); color: #60a5fa; border: 1px solid rgba(59, 130, 246, 0.4); }
-    .badge-tokens { background: rgba(139, 92, 246, 0.2); color: #c084fc; border: 1px solid rgba(139, 92, 246, 0.4); }
-    .badge-eval { background: rgba(16, 185, 129, 0.2); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.4); }
-    .badge-sec { background: rgba(245, 158, 11, 0.2); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.4); }
+    .badge-tokens  { background: rgba(139, 92, 246, 0.2); color: #c084fc; border: 1px solid rgba(139, 92, 246, 0.4); }
+    .badge-eval    { background: rgba(16, 185, 129, 0.2); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.4); }
+    .badge-sec     { background: rgba(245, 158, 11, 0.2); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.4); }
+    .api-warn { background:#1e1b4b; border:1px solid #6366f1; border-radius:8px; padding:12px 16px; margin-bottom:12px; }
 </style>
 """, unsafe_allow_html=True)
+
+
+# ── Check API key availability ────────────────────────────────────────────────
+groq_key_present = bool(get_secret("GROQ_API_KEY", ""))
+
+# Show a prominent warning banner if no API key
+if not groq_key_present:
+    st.error(
+        "⚠️ **GROQ_API_KEY not configured** — The AI model cannot generate answers. "
+        "Documents are retrieved via FAISS but answers will be raw extracts only.\n\n"
+        "**To fix:** Go to your Streamlit Cloud app → ⚙️ Settings → Secrets and add:\n"
+        "```toml\n"
+        'GROQ_API_KEY = "your-groq-api-key"\n'
+        'GROQ_MODEL   = "qwen/qwen3.8-27b"\n'
+        'LLM_PROVIDER = "groq"\n'
+        "```\n"
+        "Get a free key at **console.groq.com**"
+    )
 
 
 @st.cache_resource
@@ -58,7 +78,13 @@ if "messages" not in st.session_state:
     st.session_state.messages = [
         {
             "role": "assistant",
-            "content": "👋 Hello! I am your **Enterprise RAG AI Assistant**.\n\nUpload documents in the sidebar (`.pdf`, `.docx`, `.txt`, `.csv`, `.json`), and I will chunk, vectorize with **FAISS**, and answer your questions with **live telemetry for Latency, Token Efficiency, Reliability, and Security**!"
+            "content": (
+                "👋 Hello! I am your **Enterprise RAG AI Assistant**.\n\n"
+                "Upload documents in the sidebar (`.pdf`, `.docx`, `.txt`, `.csv`, `.json`), "
+                "then ask me anything about them. I will search with **FAISS** cosine similarity "
+                "and generate a grounded answer using **Groq AI** — with live telemetry for "
+                "⏱️ Latency, 🪙 Token Efficiency, 🎯 Reliability, and 🛡️ Security!"
+            )
         }
     ]
 
@@ -92,7 +118,7 @@ with st.sidebar:
 
             status_text.empty()
             progress_bar.empty()
-            st.success(f"Indexed {total} file(s) into FAISS (+{total_chunks} chunks)!")
+            st.success(f"✅ Indexed {total} file(s) → +{total_chunks} FAISS chunks!")
             st.rerun()
 
     st.markdown("---")
@@ -111,188 +137,161 @@ with st.sidebar:
         for s in sources:
             st.markdown(f"- 📄 `{s}`")
     else:
-        st.caption("No documents in FAISS index yet.")
+        st.caption("No documents in FAISS index yet. Upload and ingest files above.")
 
     if st.button("🗑️ Reset FAISS Index", use_container_width=True):
         pipeline.reset_index()
         st.session_state.messages = [
-            {"role": "assistant", "content": "FAISS vector store has been cleared."}
+            {"role": "assistant", "content": "🗑️ FAISS vector store has been cleared. Upload new documents to begin."}
         ]
         st.rerun()
 
     st.markdown("---")
     st.markdown("### ⚙️ Generation Settings")
+
+    # Only show Groq models (remove local Ollama from cloud app)
     model_choice = st.selectbox(
         "Model Backend",
         options=[
             "qwen/qwen3.8-27b",
+            "allam-2-7b",
             "openai/gpt-oss-120b",
             "openai/gpt-oss-20b",
-            "allam-2-7b",
-            "llama3.2 (Local Ollama)"
         ],
-        index=0
+        index=0,
+        help="Choose the Groq AI model for answer generation."
     )
 
-    top_k = st.slider("Top-K Retrieved Chunks", min_value=1, max_value=8, value=4)
+    top_k = st.slider("Top-K Retrieved Chunks", min_value=1, max_value=8, value=4,
+                      help="Number of document chunks retrieved from FAISS.")
 
-    # Set model dynamically
+    # Apply model dynamically
     if hasattr(pipeline.llm_client, "model"):
         pipeline.llm_client.model = model_choice
 
+    st.markdown("---")
+    # API key status indicator
+    if groq_key_present:
+        st.success("🟢 Groq API — Connected")
+    else:
+        st.error("🔴 Groq API — Not configured")
+        st.caption("Add GROQ_API_KEY to Streamlit Secrets to enable full AI answers.")
+
 
 # ==========================================
-# Main Chat & Analytics Area
+# Main Chat Area
 # ==========================================
 st.markdown('<div class="main-title">Multi-Doc RAG Studio</div>', unsafe_allow_html=True)
-st.markdown('<div class="sub-title">Semantic Search & Grounded Generation with Live Performance Telemetry</div>', unsafe_allow_html=True)
+st.markdown('<div class="sub-title">Semantic Search · Grounded Generation · Live Performance Telemetry</div>', unsafe_allow_html=True)
+
+
+def render_telemetry_badges(lat, tok, ev, sec):
+    """Renders the compact inline telemetry badges."""
+    total_ms   = lat.get("total_latency_ms", 0)
+    total_tok  = tok.get("total_tokens", 0)
+    tps        = tok.get("tokens_per_second", 0)
+    risk       = ev.get("risk_badge", "🟢 Low")
+    threat     = sec.get("threat_level", "None")
+    st.markdown(f"""
+    <div style="margin: 8px 0;">
+        <span class="metric-badge badge-latency">⏱️ {total_ms} ms</span>
+        <span class="metric-badge badge-tokens">🪙 {total_tok} tokens ({tps} t/s)</span>
+        <span class="metric-badge badge-eval">🎯 {risk} Hallucination Risk</span>
+        <span class="metric-badge badge-sec">🛡️ Security: {threat}</span>
+    </div>
+    """, unsafe_allow_html=True)
+
+
+def render_telemetry_expander(lat, tok, ev, sec, sources):
+    """Renders the full expandable telemetry panel."""
+    with st.expander("🔍 Deep Telemetry & Verification (Latency, Tokens, Eval, Security)"):
+        tab_lat, tab_tok, tab_eval, tab_sec, tab_src = st.tabs([
+            "⏱️ Latency", "🪙 Token Efficiency", "🎯 Evaluation", "🛡️ Security", "📚 Context Sources"
+        ])
+
+        with tab_lat:
+            c1, c2, c3, c4 = st.columns(4)
+            c1.metric("Embedding Time",   f"{lat.get('embedding_ms', 0)} ms")
+            c2.metric("FAISS Search",     f"{lat.get('faiss_search_ms', 0)} ms")
+            c3.metric("LLM Generation",   f"{lat.get('llm_generation_ms', 0)} ms")
+            c4.metric("Total Latency",    f"{lat.get('total_latency_ms', 0)} ms")
+
+        with tab_tok:
+            c1, c2, c3, c4 = st.columns(4)
+            c1.metric("Prompt Tokens",      tok.get("prompt_tokens", 0))
+            c2.metric("Completion Tokens",  tok.get("completion_tokens", 0))
+            c3.metric("Generation Speed",   f"{tok.get('tokens_per_second', 0)} t/s")
+            c4.metric("Context Utilization",f"{tok.get('context_utilization_pct', 0)}%")
+
+        with tab_eval:
+            c1, c2, c3 = st.columns(3)
+            c1.metric("Groundedness Score",
+                      f"{ev.get('groundedness_score', 0)} / 5.0 ({ev.get('groundedness_pct', 0)}%)")
+            c2.metric("Hallucination Risk", ev.get("risk_badge", "🟢 Low"))
+            c3.metric("Avg Similarity",     f"{ev.get('avg_similarity_score', 0)}")
+            st.caption(f"**Reliability Verdict:** {ev.get('verdict', 'N/A')}")
+
+        with tab_sec:
+            c1, c2 = st.columns(2)
+            c1.metric("Prompt Injection", "Passed 🟢" if sec.get("is_safe", True) else "Blocked 🔴")
+            c2.metric("Threat Level",     sec.get("threat_level", "None"))
+            if sec.get("flags"):
+                st.warning(f"Security Flags: {', '.join(sec.get('flags', []))}")
+            else:
+                st.info("✅ Input passed all sanitization and security guardrails.")
+
+        with tab_src:
+            if sources:
+                for idx, src in enumerate(sources, 1):
+                    loc   = f", Page {src['page']}" if src.get("page") else (f", Row {src['row']}" if src.get("row") else "")
+                    score = src.get("score", "N/A")
+                    st.markdown(f"**Chunk {idx}** — `{src['source']}{loc}` · Cosine Similarity: `{score}`")
+                    st.caption(src.get("text_preview", ""))
+            else:
+                st.caption("No document sources retrieved for this query.")
+
 
 # Render Chat History
 for msg in st.session_state.messages:
     with st.chat_message(msg["role"]):
         st.markdown(msg["content"])
-        
-        # Display telemetry if present
         if "telemetry" in msg:
-            t = msg["telemetry"]
-            lat = t.get("latency", {})
-            tok = t.get("tokens", {})
-            ev = t.get("evaluation", {})
-            sec = t.get("security", {})
+            t       = msg["telemetry"]
             sources = msg.get("sources", [])
+            render_telemetry_badges(t.get("latency", {}), t.get("tokens", {}),
+                                    t.get("evaluation", {}), t.get("security", {}))
+            render_telemetry_expander(t.get("latency", {}), t.get("tokens", {}),
+                                      t.get("evaluation", {}), t.get("security", {}), sources)
 
-            # Quick Telemetry Badges
-            st.markdown(f"""
-            <div style="margin: 8px 0;">
-                <span class="metric-badge badge-latency">⏱️ {lat.get('total_latency_ms', 0)} ms</span>
-                <span class="metric-badge badge-tokens">🪙 {tok.get('total_tokens', 0)} tokens ({tok.get('tokens_per_second', 0)} t/s)</span>
-                <span class="metric-badge badge-eval">🎯 {ev.get('risk_badge', '🟢 Low')} Hallucination Risk</span>
-                <span class="metric-badge badge-sec">🛡️ Security: {sec.get('threat_level', 'None')}</span>
-            </div>
-            """, unsafe_allow_html=True)
-
-            with st.expander("🔍 Deep Telemetry & Verification (Latency, Tokens, Eval, Security)"):
-                tab_lat, tab_tok, tab_eval, tab_sec, tab_src = st.tabs([
-                    "⏱️ Latency", "🪙 Token Efficiency", "🎯 Evaluation", "🛡️ Security", "📚 Context Sources"
-                ])
-
-                with tab_lat:
-                    c1, c2, c3, c4 = st.columns(4)
-                    c1.metric("Embedding Time", f"{lat.get('embedding_ms', 0)} ms")
-                    c2.metric("FAISS Search", f"{lat.get('faiss_search_ms', 0)} ms")
-                    c3.metric("LLM Generation", f"{lat.get('llm_generation_ms', 0)} ms")
-                    c4.metric("Total Latency", f"{lat.get('total_latency_ms', 0)} ms")
-
-                with tab_tok:
-                    c1, c2, c3, c4 = st.columns(4)
-                    c1.metric("Prompt Tokens", tok.get("prompt_tokens", 0))
-                    c2.metric("Completion Tokens", tok.get("completion_tokens", 0))
-                    c3.metric("Generation Speed", f"{tok.get('tokens_per_second', 0)} t/s")
-                    c4.metric("Context Utilization", f"{tok.get('context_utilization_pct', 0)}%")
-
-                with tab_eval:
-                    c1, c2, c3 = st.columns(3)
-                    c1.metric("Groundedness Score", f"{ev.get('groundedness_score', 0)} / 5.0 ({ev.get('groundedness_pct', 0)}%)")
-                    c2.metric("Hallucination Risk", ev.get("risk_badge", "🟢 Low"))
-                    c3.metric("Avg Similarity Confidence", f"{ev.get('avg_similarity_score', 0)}")
-                    st.caption(f"**Reliability Verdict:** {ev.get('verdict', 'N/A')}")
-
-                with tab_sec:
-                    c1, c2 = st.columns(2)
-                    c1.metric("Prompt Injection Check", "Passed 🟢" if sec.get("is_safe", True) else "Blocked 🔴")
-                    c2.metric("Threat Level", sec.get("threat_level", "None"))
-                    if sec.get("flags"):
-                        st.warning(f"Security Flags: {', '.join(sec.get('flags'))}")
-                    else:
-                        st.info("Input passed sanitization and guardrails without security triggers.")
-
-                with tab_src:
-                    for idx, src in enumerate(sources, 1):
-                        loc = f", Page {src['page']}" if src.get("page") else (f", Row {src['row']}" if src.get("row") else "")
-                        score = src.get("score", "N/A")
-                        st.markdown(f"**Chunk {idx}** — `{src['source']}{loc}` (Cosine Similarity: `{score}`)")
-                        st.caption(src["text_preview"])
 
 # Handle User Input
 if prompt := st.chat_input("Ask a question about your uploaded documents..."):
-    # Append user prompt
     st.session_state.messages.append({"role": "user", "content": prompt})
     with st.chat_message("user"):
         st.markdown(prompt)
 
-    # Assistant Response with Real-Time Telemetry
     with st.chat_message("assistant"):
-        with st.spinner("Executing FAISS similarity search & verifying security..."):
-            result = pipeline.query(prompt, top_k=top_k)
+        with st.spinner("🔍 Searching FAISS index & generating grounded answer..."):
+            result      = pipeline.query(prompt, top_k=top_k)
             answer_text = result.get("answer", "No response generated.")
-            sources = result.get("sources", [])
-            lat = result.get("latency", {})
-            tok = result.get("tokens", {})
-            ev = result.get("evaluation", {})
-            sec = result.get("security", {})
+            sources     = result.get("sources", [])
+            lat         = result.get("latency", {})
+            tok         = result.get("tokens", {})
+            ev          = result.get("evaluation", {})
+            sec         = result.get("security", {})
 
-            st.markdown(answer_text)
+        st.markdown(answer_text)
+        render_telemetry_badges(lat, tok, ev, sec)
+        render_telemetry_expander(lat, tok, ev, sec, sources)
 
-            # Telemetry Badges
-            st.markdown(f"""
-            <div style="margin: 8px 0;">
-                <span class="metric-badge badge-latency">⏱️ {lat.get('total_latency_ms', 0)} ms</span>
-                <span class="metric-badge badge-tokens">🪙 {tok.get('total_tokens', 0)} tokens ({tok.get('tokens_per_second', 0)} t/s)</span>
-                <span class="metric-badge badge-eval">🎯 {ev.get('risk_badge', '🟢 Low')} Hallucination Risk</span>
-                <span class="metric-badge badge-sec">🛡️ Security: {sec.get('threat_level', 'None')}</span>
-            </div>
-            """, unsafe_allow_html=True)
-
-            with st.expander("🔍 Deep Telemetry & Verification (Latency, Tokens, Eval, Security)"):
-                tab_lat, tab_tok, tab_eval, tab_sec, tab_src = st.tabs([
-                    "⏱️ Latency", "🪙 Token Efficiency", "🎯 Evaluation", "🛡️ Security", "📚 Context Sources"
-                ])
-
-                with tab_lat:
-                    c1, c2, c3, c4 = st.columns(4)
-                    c1.metric("Embedding Time", f"{lat.get('embedding_ms', 0)} ms")
-                    c2.metric("FAISS Search", f"{lat.get('faiss_search_ms', 0)} ms")
-                    c3.metric("LLM Generation", f"{lat.get('llm_generation_ms', 0)} ms")
-                    c4.metric("Total Latency", f"{lat.get('total_latency_ms', 0)} ms")
-
-                with tab_tok:
-                    c1, c2, c3, c4 = st.columns(4)
-                    c1.metric("Prompt Tokens", tok.get("prompt_tokens", 0))
-                    c2.metric("Completion Tokens", tok.get("completion_tokens", 0))
-                    c3.metric("Generation Speed", f"{tok.get('tokens_per_second', 0)} t/s")
-                    c4.metric("Context Utilization", f"{tok.get('context_utilization_pct', 0)}%")
-
-                with tab_eval:
-                    c1, c2, c3 = st.columns(3)
-                    c1.metric("Groundedness Score", f"{ev.get('groundedness_score', 0)} / 5.0 ({ev.get('groundedness_pct', 0)}%)")
-                    c2.metric("Hallucination Risk", ev.get("risk_badge", "🟢 Low"))
-                    c3.metric("Avg Similarity Confidence", f"{ev.get('avg_similarity_score', 0)}")
-                    st.caption(f"**Reliability Verdict:** {ev.get('verdict', 'N/A')}")
-
-                with tab_sec:
-                    c1, c2 = st.columns(2)
-                    c1.metric("Prompt Injection Check", "Passed 🟢" if sec.get("is_safe", True) else "Blocked 🔴")
-                    c2.metric("Threat Level", sec.get("threat_level", "None"))
-                    if sec.get("flags"):
-                        st.warning(f"Security Flags: {', '.join(sec.get('flags'))}")
-                    else:
-                        st.info("Input passed sanitization and guardrails without security triggers.")
-
-                with tab_src:
-                    for idx, src in enumerate(sources, 1):
-                        loc = f", Page {src['page']}" if src.get("page") else (f", Row {src['row']}" if src.get("row") else "")
-                        score = src.get("score", "N/A")
-                        st.markdown(f"**Chunk {idx}** — `{src['source']}{loc}` (Cosine Similarity: `{score}`)")
-                        st.caption(src["text_preview"])
-
-            st.session_state.messages.append({
-                "role": "assistant",
-                "content": answer_text,
-                "sources": sources,
-                "telemetry": {
-                    "latency": lat,
-                    "tokens": tok,
-                    "evaluation": ev,
-                    "security": sec
-                }
-            })
+        st.session_state.messages.append({
+            "role": "assistant",
+            "content": answer_text,
+            "sources": sources,
+            "telemetry": {
+                "latency":    lat,
+                "tokens":     tok,
+                "evaluation": ev,
+                "security":   sec
+            }
+        })

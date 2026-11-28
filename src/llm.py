@@ -178,10 +178,11 @@ class LocalDirectSynthesisClient(BaseLlamaClient):
         score = top_chunk.get("similarity_score", "N/A")
         
         answer_parts = [
-            f"**Retrieved Answer from `{src}`** (FAISS Similarity Score: `{score}`):\n",
+            f"⚠️ **AI model not available** — showing raw FAISS excerpts only.\n\n"
+            f"**Retrieved from `{src}`** (Similarity: `{score}`):\n",
             f"> {top_chunk['text']}\n"
         ]
-        
+
         if len(context_chunks) > 1:
             answer_parts.append("\n**Additional Supporting Context:**")
             for idx, c in enumerate(context_chunks[1:], 2):
@@ -189,11 +190,16 @@ class LocalDirectSynthesisClient(BaseLlamaClient):
                 sc = c.get("similarity_score", "N/A")
                 answer_parts.append(f"- **Excerpt {idx}** from `{s}` (Score: {sc}):\n  _{c['text'][:200]}..._")
 
+        answer_parts.append(
+            "\n\n---\n> 💡 **To enable AI-generated answers:** Add your `GROQ_API_KEY` to "
+            "Streamlit Secrets (Settings → Secrets). Get a free key at **console.groq.com**."
+        )
+
         answer_text = "\n".join(answer_parts)
         return {
             "answer": answer_text,
             "model": self.model_name,
-            "provider": "Extractive Synthesis",
+            "provider": "Extractive Synthesis (No API Key)",
             "context_used": context_chunks,
             "token_usage": {
                 "prompt_tokens": len(query) // 4 + sum(len(c['text']) for c in context_chunks) // 4,
