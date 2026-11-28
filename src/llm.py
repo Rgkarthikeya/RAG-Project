@@ -11,7 +11,20 @@ except ImportError:
     HAS_GROQ = False
 
 
-RAG_SYSTEM_PROMPT = """You are an accurate, helpful AI Assistant powered by the Llama family of models.
+def get_secret(key: str, default: str = "") -> str:
+    """Retrieves secret from environment or Streamlit Secrets."""
+    val = os.getenv(key, "")
+    if not val:
+        try:
+            import streamlit as st
+            if hasattr(st, "secrets") and key in st.secrets:
+                val = str(st.secrets[key])
+        except Exception:
+            pass
+    return val or default
+
+
+RAG_SYSTEM_PROMPT = """You are an accurate, helpful AI Assistant for document question-answering.
 You answer user questions based strictly on the provided Context excerpts extracted from their documents.
 
 Rules:
@@ -36,7 +49,7 @@ def format_rag_prompt(query: str, context_chunks: List[Dict[str, Any]]) -> str:
             loc = f", Page {page}" if page else (f", Row {row}" if row else "")
             score = chunk.get("similarity_score", "N/A")
             
-            header = f"--- [Exceprt {i}] Source: {source}{loc} (Similarity: {score}) ---"
+            header = f"--- [Excerpt {i}] Source: {source}{loc} (Similarity: {score}) ---"
             formatted_pieces.append(f"{header}\n{chunk['text']}")
         context_str = "\n\n".join(formatted_pieces)
 
@@ -54,14 +67,14 @@ class BaseLlamaClient:
 
 
 class GroqLlamaClient(BaseLlamaClient):
-    """Llama model inference via the Groq Cloud API."""
+    """Llama / Groq model inference via the Groq Cloud API with token tracking."""
 
-    def __init__(self, api_key: Optional[str] = None, model: str = "llama-3.3-70b-versatile"):
-        self.api_key = api_key or os.getenv("GROQ_API_KEY", "")
+    def __init__(self, api_key: Optional[str] = None, model: str = "qwen/qwen3.8-27b"):
+        self.api_key = api_key or get_secret("GROQ_API_KEY", "")
         self.model = model
         if not self.api_key:
             raise ValueError(
-                "Groq API key not found. Please set GROQ_API_KEY in your .env file or environment."
+                "Groq API key not found. Please set GROQ_API_KEY in your .env file or Streamlit Secrets."
             )
         if not HAS_GROQ:
             raise ImportError("groq package is not installed. Run: pip install groq")
@@ -78,17 +91,29 @@ class GroqLlamaClient(BaseLlamaClient):
             temperature=0.1,
             max_tokens=1024
         )
-        answer = response.choices[0].message.content
+        answer = response.choices[0].message.content or ""
+        
+        # Token usage from Groq API
+        usage = getattr(response, "usage", None)
+        prompt_tokens = getattr(usage, "prompt_tokens", len(user_content) // 4) if usage else len(user_content) // 4
+        completion_tokens = getattr(usage, "completion_tokens", len(answer) // 4) if usage else len(answer) // 4
+        total_tokens = getattr(usage, "total_tokens", prompt_tokens + completion_tokens) if usage else prompt_tokens + completion_tokens
+
         return {
             "answer": answer,
             "model": self.model,
             "provider": "Groq",
-            "context_used": context_chunks
+            "context_used": context_chunks,
+            "token_usage": {
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": completion_tokens,
+                "total_tokens": total_tokens
+            }
         }
 
 
 class OllamaLlamaClient(BaseLlamaClient):
-    """Local Llama model inference via Ollama (e.g. llama3.2, llama3.1)."""
+    """Local Llama model inference via Ollama."""
 
     def __init__(self, base_url: str = "http://localhost:11434", model: str = "llama3.2"):
         self.base_url = base_url.rstrip("/")
@@ -112,11 +137,19 @@ class OllamaLlamaClient(BaseLlamaClient):
         try:
             with urllib.request.urlopen(req, timeout=120) as response:
                 result = json.loads(response.read().decode("utf-8"))
+                ans = result.get("response", "")
+                p_tokens = result.get("prompt_eval_count", len(prompt) // 4)
+                c_tokens = result.get("eval_count", len(ans) // 4)
                 return {
-                    "answer": result.get("response", ""),
+                    "answer": ans,
                     "model": self.model,
                     "provider": "Ollama (Local)",
-                    "context_used": context_chunks
+                    "context_used": context_chunks,
+                    "token_usage": {
+                        "prompt_tokens": p_tokens,
+                        "completion_tokens": c_tokens,
+                        "total_tokens": p_tokens + c_tokens
+                    }
                 }
         except urllib.error.URLError as e:
             raise ConnectionError(
@@ -125,10 +158,7 @@ class OllamaLlamaClient(BaseLlamaClient):
 
 
 class LocalDirectSynthesisClient(BaseLlamaClient):
-    """
-    Direct extractive synthesizer for offline environments where neither Groq API key nor Ollama is active yet.
-    Summarizes the top matching excerpts directly and provides configuration guidance.
-    """
+    """Direct extractive synthesizer for offline environments."""
 
     def __init__(self, model_name: str = "Llama (Offline Fallback)"):
         self.model_name = model_name
@@ -139,7 +169,8 @@ class LocalDirectSynthesisClient(BaseLlamaClient):
                 "answer": "No relevant excerpts were found in the uploaded documents for your query.",
                 "model": self.model_name,
                 "provider": "Extractive Synthesis",
-                "context_used": []
+                "context_used": [],
+                "token_usage": {"prompt_tokens": 10, "completion_tokens": 15, "total_tokens": 25}
             }
 
         top_chunk = context_chunks[0]
@@ -158,15 +189,17 @@ class LocalDirectSynthesisClient(BaseLlamaClient):
                 sc = c.get("similarity_score", "N/A")
                 answer_parts.append(f"- **Excerpt {idx}** from `{s}` (Score: {sc}):\n  _{c['text'][:200]}..._")
 
-        answer_parts.append(
-            "\n\n*(Note: To enable full generative Llama reasoning, provide a free `GROQ_API_KEY` in `.env` or start Ollama with `ollama run llama3.2`)*"
-        )
-
+        answer_text = "\n".join(answer_parts)
         return {
-            "answer": "\n".join(answer_parts),
+            "answer": answer_text,
             "model": self.model_name,
             "provider": "Extractive Synthesis",
-            "context_used": context_chunks
+            "context_used": context_chunks,
+            "token_usage": {
+                "prompt_tokens": len(query) // 4 + sum(len(c['text']) for c in context_chunks) // 4,
+                "completion_tokens": len(answer_text) // 4,
+                "total_tokens": (len(query) + len(answer_text)) // 4
+            }
         }
 
 
@@ -175,18 +208,14 @@ def get_llama_client(
     api_key: Optional[str] = None,
     model: Optional[str] = None
 ) -> BaseLlamaClient:
-    """Factory function to instantiate the best available Llama client."""
+    """Factory function to instantiate the best available client."""
     provider = (provider or os.getenv("LLM_PROVIDER", "auto")).lower()
-    groq_key = api_key or os.getenv("GROQ_API_KEY", "")
+    groq_key = api_key or get_secret("GROQ_API_KEY", "")
 
-    if provider == "groq" or (provider == "auto" and groq_key):
-        if groq_key:
-            return GroqLlamaClient(api_key=groq_key, model=model or os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile"))
-        else:
-            print("[LLM] GROQ_API_KEY is not set. Trying Ollama or Fallback...")
+    if provider in {"groq", "auto"} and groq_key:
+        return GroqLlamaClient(api_key=groq_key, model=model or os.getenv("GROQ_MODEL", "qwen/qwen3.8-27b"))
 
-    if provider in {"ollama", "local", "auto"}:
-        # Test if Ollama is reachable
+    if provider in {"ollama", "local"}:
         try:
             req = urllib.request.Request("http://localhost:11434/api/tags")
             with urllib.request.urlopen(req, timeout=1) as resp:

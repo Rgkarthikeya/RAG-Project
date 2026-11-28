@@ -32,7 +32,10 @@ class SentenceTransformerEmbedder(BaseEmbeddingModel):
             )
         print(f"[Embedder] Loading SentenceTransformer: {model_name}...")
         self.model = SentenceTransformer(model_name)
-        self._dim = self.model.get_sentence_embedding_dimension()
+        try:
+            self._dim = self.model.get_embedding_dimension()
+        except AttributeError:
+            self._dim = self.model.get_sentence_embedding_dimension()
 
     def embed_texts(self, texts: List[str]) -> np.ndarray:
         if not texts:

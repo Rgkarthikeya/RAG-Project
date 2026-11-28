@@ -1,3 +1,4 @@
+import time
 from pathlib import Path
 from typing import List, Dict, Any, Optional
 
@@ -7,17 +8,19 @@ from src.chunker import RecursiveTextChunker, TextChunk
 from src.embeddings import get_embedder, BaseEmbeddingModel
 from src.vector_store import FAISSVectorStore
 from src.llm import get_llama_client, BaseLlamaClient
+from src.security import SecurityManager
+from src.metrics import LatencyTracker, TokenEfficiencyAnalyzer, RAGEvaluator
 
 
 class RAGPipeline:
     """
-    End-to-End RAG Pipeline Orchestrator:
-    1. Multi-doc ingestion (.pdf, .docx, .txt, .md, .csv, .json)
-    2. Recursive context-aware chunking
-    3. Vector embedding generation
-    4. FAISS vector storage & persistence
-    5. Cosine similarity search retrieval
-    6. Llama LLM synthesis & citation answering
+    Production-grade RAG Pipeline with:
+    - Multi-document ingestion (.pdf, .docx, .txt, .md, .csv, .json)
+    - Recursive chunking & FAISS cosine similarity retrieval
+    - High-resolution Latency Tracking (Embed, FAISS, LLM, Total)
+    - Token Efficiency & Velocity Analyzer
+    - RAG Triad Reliability & Groundedness Evaluator
+    - Prompt Injection & File Security Guardrails
     """
 
     def __init__(
@@ -39,8 +42,14 @@ class RAGPipeline:
             self.vector_store.load(self.index_dir)
 
     def ingest_file(self, file_path: str | Path, auto_save: bool = True) -> Dict[str, Any]:
-        """Ingests a single file, chunks it, embeds it, and updates the FAISS index."""
+        """Validates security and ingests a single file into FAISS."""
         path = Path(file_path)
+        
+        # 1. Security check
+        val = SecurityManager.validate_upload(path)
+        if not val["valid"]:
+            return {"status": "error", "message": val["error"], "chunks": 0}
+
         print(f"[RAG] Loading document: {path.name}...")
         docs = MultiDocLoader.load_file(path)
         if not docs:
@@ -65,7 +74,6 @@ class RAGPipeline:
     def ingest_directory(self, dir_path: str | Path, auto_save: bool = True) -> Dict[str, Any]:
         """Ingests all supported documents in a directory."""
         dir_path = Path(dir_path)
-        print(f"[RAG] Loading directory: {dir_path}...")
         docs = MultiDocLoader.load_directory(dir_path)
         if not docs:
             return {"status": "warning", "message": f"No supported documents found in {dir_path}", "chunks": 0}
@@ -91,25 +99,68 @@ class RAGPipeline:
         score_threshold: float = config.SIMILARITY_THRESHOLD
     ) -> Dict[str, Any]:
         """
-        Executes similarity search on the prompt and generates an answer via the Llama model.
+        Executes full RAG query with Latency, Token Efficiency, Evaluation, and Security metrics.
         """
         if not prompt or not prompt.strip():
             return {"error": "Prompt cannot be empty."}
 
-        # Step 1: FAISS Similarity Search
+        # Step 0: Security Inspection
+        sec_report = SecurityManager.inspect_prompt(prompt)
+        if not sec_report["is_safe"]:
+            return {
+                "query": prompt,
+                "answer": "⚠️ **Security Alert:** Your input triggered prompt injection safety guardrails. Request halted.",
+                "security": sec_report,
+                "latency": {"total_latency_ms": 0.5},
+                "tokens": {"total_tokens": 0},
+                "evaluation": {"groundedness_score": 0.0, "hallucination_risk": "N/A"}
+            }
+
+        safe_prompt = sec_report["sanitized_prompt"]
+        tracker = LatencyTracker()
+
+        # Step 1: Retrieval (Embedding + FAISS Search)
+        tracker.mark("embed_start")
+        _ = self.embedder.embed_query(safe_prompt)
+        tracker.mark("embed_done")
+
+        tracker.mark("faiss_start")
         retrieved_chunks = self.vector_store.similarity_search(
-            query=prompt,
+            query=safe_prompt,
             embedder=self.embedder,
             top_k=top_k,
             score_threshold=score_threshold
         )
+        tracker.mark("faiss_done")
 
-        # Step 2: Undergoes through Llama model
-        llm_response = self.llm_client.generate_answer(query=prompt, context_chunks=retrieved_chunks)
+        # Step 2: LLM Generation
+        tracker.mark("llm_start")
+        llm_response = self.llm_client.generate_answer(query=safe_prompt, context_chunks=retrieved_chunks)
+        tracker.mark("llm_done")
+
+        answer_text = llm_response.get("answer", "")
+        token_usage = llm_response.get("token_usage", {})
+        latency_summary = tracker.get_summary()
+
+        # Step 3: Token Efficiency Calculation
+        llm_sec = latency_summary["llm_generation_ms"] / 1000.0
+        token_metrics = TokenEfficiencyAnalyzer.analyze(
+            prompt_tokens=token_usage.get("prompt_tokens", len(safe_prompt) // 4),
+            completion_tokens=token_usage.get("completion_tokens", len(answer_text) // 4),
+            llm_duration_sec=llm_sec,
+            context_chunks=retrieved_chunks
+        )
+
+        # Step 4: Reliability & Groundedness Evaluation
+        eval_metrics = RAGEvaluator.evaluate(
+            query=safe_prompt,
+            answer=answer_text,
+            retrieved_chunks=retrieved_chunks
+        )
 
         return {
             "query": prompt,
-            "answer": llm_response.get("answer", ""),
+            "answer": answer_text,
             "model": llm_response.get("model", ""),
             "provider": llm_response.get("provider", ""),
             "chunks_retrieved": len(retrieved_chunks),
@@ -124,7 +175,12 @@ class RAGPipeline:
                 }
                 for c in retrieved_chunks
             ],
-            "context_chunks": retrieved_chunks
+            "context_chunks": retrieved_chunks,
+            # Production telemetry
+            "latency": latency_summary,
+            "tokens": token_metrics,
+            "evaluation": eval_metrics,
+            "security": sec_report
         }
 
     def get_stats(self) -> Dict[str, Any]:

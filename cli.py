@@ -55,10 +55,22 @@ def main():
             print(f"Error: Path does not exist: {target}")
 
     elif args.command == "query":
-        print(f"\nSearching FAISS & Querying Llama for: '{args.prompt}'\n" + "-" * 50)
+        print(f"\nSearching FAISS & Querying Model for: '{args.prompt}'\n" + "-" * 50)
         res = pipeline.query(args.prompt, top_k=args.top_k)
-        print("\n=== Llama Answer ===")
+        print("\n=== Answer ===")
         print(res.get("answer"))
+
+        lat = res.get("latency", {})
+        tok = res.get("tokens", {})
+        ev = res.get("evaluation", {})
+        sec = res.get("security", {})
+
+        print("\n=== Telemetry & Performance ===")
+        print(f"⏱️ Latency: Total: {lat.get('total_latency_ms')}ms | Embed: {lat.get('embedding_ms')}ms | FAISS: {lat.get('faiss_search_ms')}ms | LLM: {lat.get('llm_generation_ms')}ms")
+        print(f"🪙 Tokens: Prompt: {tok.get('prompt_tokens')} | Output: {tok.get('completion_tokens')} | Speed: {tok.get('tokens_per_second')} t/s | Utilization: {tok.get('context_utilization_pct')}%")
+        print(f"🎯 Evaluation: Groundedness: {ev.get('groundedness_score')}/5.0 ({ev.get('groundedness_pct')}%) | Hallucination Risk: {ev.get('hallucination_risk')} | Avg Sim: {ev.get('avg_similarity_score')}")
+        print(f"🛡️ Security: Injection Check: {'Passed' if sec.get('is_safe') else 'FLAGGED'} | Threat Level: {sec.get('threat_level')}")
+
         print("\n=== Citations & Sources ===")
         for s in res.get("sources", []):
             page_info = f", Page {s['page']}" if s.get("page") else ""
@@ -85,8 +97,14 @@ def main():
                     continue
 
                 res = pipeline.query(user_input)
-                print(f"\nLlama ({res.get('provider')} / {res.get('model')}) >")
+                print(f"\nModel ({res.get('provider')} / {res.get('model')}) >")
                 print(res.get("answer"))
+
+                lat = res.get("latency", {})
+                tok = res.get("tokens", {})
+                ev = res.get("evaluation", {})
+                print(f"\n[Telemetry: ⏱️ {lat.get('total_latency_ms')}ms | 🪙 {tok.get('tokens_per_second')} t/s | 🎯 Groundedness: {ev.get('groundedness_pct')}% | Risk: {ev.get('hallucination_risk')}]")
+
                 print("\n[Sources Retrieved]:")
                 for s in res.get("sources", []):
                     p = f" (Page {s['page']})" if s.get('page') else ""
