@@ -1,0 +1,6 @@
+hostname,ip_address,region,role,cpu_cores,ram_gb,status
+prod-api-01,10.0.1.14,us-east,API Gateway,16,64,Running
+prod-worker-01,10.0.2.25,us-east,Background Processor,32,128,Running
+prod-db-master,10.0.3.50,us-east,PostgreSQL Primary,64,256,Running
+prod-cache-01,10.0.4.10,eu-central,Redis Cluster,8,32,Running
+prod-search-01,10.0.5.88,eu-central,FAISS Vector Node,32,128,Maintenance

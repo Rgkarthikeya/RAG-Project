@@ -1,0 +1,26 @@
+[
+  {
+    "service_name": "auth-service",
+    "port": 8081,
+    "protocol": "gRPC",
+    "rate_limit_per_minute": 5000,
+    "dependencies": ["user-db", "redis-sessions"],
+    "health_check_endpoint": "/healthz"
+  },
+  {
+    "service_name": "vector-search-service",
+    "port": 8085,
+    "protocol": "HTTP/2",
+    "rate_limit_per_minute": 2000,
+    "dependencies": ["faiss-index-storage", "embedding-cache"],
+    "health_check_endpoint": "/status"
+  },
+  {
+    "service_name": "rag-orchestrator",
+    "port": 5000,
+    "protocol": "HTTP/REST",
+    "rate_limit_per_minute": 1000,
+    "dependencies": ["vector-search-service", "llama-inference-engine"],
+    "health_check_endpoint": "/api/stats"
+  }
+]
